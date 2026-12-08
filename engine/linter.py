@@ -24,13 +24,44 @@ class LintFinding:
 COMPRESS_PREFIXES = frozenset({"非", "無", "未", "単一", "単", "難", "生", "大", "残", "内製", "外部"})
 COMPRESS_SUFFIXES = frozenset({"側", "強制", "破綻", "較正", "上限", "公開", "継承", "基準", "探索", "処理", "対照"})
 
+# マスキング用パターン（文字数を維持したまま \x00 へ置換して境界を保つ）
+# インラインコード・URL を先に処理し、コード内の `$` を数式と誤認しないようにする
+RE_MASK_PATTERNS = (
+    re.compile(r"`[^`]+`"),
+    re.compile(r"https?://\S+"),
+    re.compile(r"(?<!\\)\$\$[^$\n]+?(?<!\\)\$\$"),
+    re.compile(r"(?<!\\)\$[^$\n]+?(?<!\\)\$"),
+    re.compile(r"\\\(.+?\\\)"),
+    re.compile(r"\\\[.+?\\\]"),
+    re.compile(
+        r"\\(?:label|ref|eqref|autoref|cref|Cref|pageref|cite[a-z]*|bibliography|bibliographystyle"
+        r"|includegraphics|input|include|usepackage|documentclass|vspace|hspace|setlength)"
+        r"\*?(?:\[[^\]]*\])*\{[^}]*\}"
+    ),
+    re.compile(r"\[@[A-Za-z0-9_.,;:\s-]+\]"),
+    re.compile(r"@(?:fig|tbl|eq|sec):[A-Za-z0-9_:-]+"),
+)
+# 本文を含む LaTeX マクロは外枠だけをマスクし、内側の日本語は検査対象に残す
+RE_LATEX_TEXT_WRAPPER = re.compile(
+    r"\\(?:section|subsection|subsubsection|paragraph|caption|textbf|textit|emph|title|subtitle)"
+    r"\*?(?:\[[^\]]*\])?\{"
+)
+
+# 複数行の非文章ブロック（LaTeX 数式・コード環境）
+_NON_PROSE_ENVS = r"(?:equation|align|gather|multline|lstlisting|verbatim|tikzpicture)\*?"
+RE_BLOCK_ENV_START = re.compile(rf"^\\begin\{{{_NON_PROSE_ENVS}\}}")
+RE_BLOCK_ENV_END = re.compile(rf"\\end\{{{_NON_PROSE_ENVS}\}}")
+
 # 決定論的正規表現ルール
 RE_KANJI_ONLY = re.compile(r"^[一-龥々]+$")
+RE_ASCII_TOKEN = re.compile(r"^[A-Za-z0-9_.\-/]+$")  # 略語・識別子（RBAC, yaml 等）は造語判定から除外
 RE_SYMBOL_COMPRESSION = re.compile(
     r"(?:[\d.,]+\s*(?:[→⇒➔]|->|=>)+\s*[\d.,]+(?:\s*(?:増加|減少|改善|悪化|上昇|低下))?)"
 )
-RE_BAD_FIG_INTRO = re.compile(r"は\s*(?:図|表)\s*[0-9０-９A-Za-z.-]+\s*に示す")
-RE_PARENS = re.compile(r"[（(]([^）)]{1,120})[）)]")
+RE_BAD_FIG_INTRO = re.compile(
+    r"は\s*(?:図|表)\s*(?:[0-9０-９A-Za-z.-]+|~?\\(?:auto|c|C)?ref\{[^}]+\}|@(?:fig|tbl):[A-Za-z0-9_:-]+)\s*に示す"
+)
+RE_PARENS = re.compile(r"[（(]([^）)\x00]{1,120})[）)]")
 RE_ABBREV_ONLY = re.compile(r"^[A-Z0-9][A-Z0-9a-z\-/.\s]{1,15}$")  # 例: (RBAC), (AWS EKS)
 RE_AI_TICS = re.compile(
     r"(?:厳密に|明確な|主駆動力|誠実に|一貫して|第一に|第二に|第三に|第四に|！|!)"
@@ -38,11 +69,19 @@ RE_AI_TICS = re.compile(
 RE_META_EXCUSE = re.compile(
     r"(?:専門論文を読んでいない方でも|なぜ[^。]{1,25}を選んだのかというと|わかりやすく言うと)"
 )
-RE_CONSECUTIVE_NO = re.compile(r"(?:[^。、\n\s（）()の]{1,20}の){3,}")
-RE_PREDICATE_COLON = re.compile(r"(?:する|した|なる|ある|ます|示す|述べる|挙げる|確認する)\s*[:：]\s*$")
+RE_CONSECUTIVE_NO = re.compile(r"(?:[^。、\n\s（）()の\x00]{1,20}の){3,}")
+RE_PREDICATE_COLON = re.compile(r"(?:[一-龥々]+[ぁ-ん]?)?(?:する|した|なる|ある|ます|示す|述べる|挙げる|確認する)\s*[:：]\s*$")
 RE_AI_BOLD_BULLET = re.compile(r"^\s*[-*]\s+\*\*[^*]{1,40}\*\*\s*[:：]")
-RE_INLINE_NOISE = re.compile(r"https?://\S+|`[^`]+`|\$[^$]+\$")
 MAX_SENTENCE_CHARS = 120
+
+
+def _mask_non_prose(line: str) -> str:
+    """数式・コード・引用・LaTeX 制御コマンドを同じ文字数の \\x00 へ置換する。"""
+    masked = line
+    for pat in RE_MASK_PATTERNS:
+        masked = pat.sub(lambda m: "\x00" * len(m.group(0)), masked)
+    return RE_LATEX_TEXT_WRAPPER.sub(lambda m: "\x00" * len(m.group(0)), masked)
+
 
 class JapaneseAcademicLinter:
     def __init__(self, lexicon_path: Path | None = None) -> None:
@@ -59,21 +98,56 @@ class JapaneseAcademicLinter:
     def lint_text(self, text: str) -> list[LintFinding]:
         findings: list[LintFinding] = []
         in_code_block = False
+        in_math_block = False
+        in_latex_env = False
+        in_frontmatter = False
 
         for line_no, raw_line in enumerate(text.splitlines(), start=1):
             stripped = raw_line.strip()
+
+            # 先頭の YAML フロントマター（Pandoc / Marp）
+            if line_no == 1 and stripped == "---":
+                in_frontmatter = True
+                continue
+            if in_frontmatter:
+                if stripped in {"---", "..."}:
+                    in_frontmatter = False
+                continue
+
+            # Markdown コードフェンス
             if stripped.startswith("```"):
                 in_code_block = not in_code_block
                 continue
-            if in_code_block or not stripped:
+            if in_code_block:
                 continue
 
-            findings.extend(self._check_symbol_compression(line_no, raw_line))
+            # 複数行のディスプレイ数式 $$ ... $$
+            if stripped == "$$":
+                in_math_block = not in_math_block
+                continue
+            if in_math_block:
+                continue
+
+            # LaTeX の非文章環境（equation / align / lstlisting 等）。1行で閉じる環境は入らない
+            if RE_BLOCK_ENV_START.match(stripped):
+                in_latex_env = RE_BLOCK_ENV_END.search(stripped) is None
+                continue
+            if in_latex_env:
+                if RE_BLOCK_ENV_END.search(stripped):
+                    in_latex_env = False
+                continue
+            if not stripped or stripped.startswith("%"):
+                continue
+
+            masked_line = _mask_non_prose(raw_line)
+
+            findings.extend(self._check_symbol_compression(line_no, masked_line))
+            # 図表導入は \ref{fig:x} や @fig:x 自体を判定に使うため原文を見る
             findings.extend(self._check_figure_intro(line_no, raw_line))
-            findings.extend(self._check_parentheses(line_no, raw_line))
-            findings.extend(self._check_tics_and_meta(line_no, raw_line))
-            findings.extend(self._check_coined_compounds(line_no, raw_line))
-            findings.extend(self._check_surface_readability(line_no, raw_line))
+            findings.extend(self._check_parentheses(line_no, masked_line))
+            findings.extend(self._check_tics_and_meta(line_no, masked_line))
+            findings.extend(self._check_coined_compounds(line_no, masked_line))
+            findings.extend(self._check_surface_readability(line_no, raw_line, masked_line))
 
         return findings
 
@@ -108,7 +182,7 @@ class JapaneseAcademicLinter:
         for m in RE_PARENS.finditer(line):
             inner = m.group(1).strip()
             # 略語定義 (例: (RBAC), (NBI)) や文献年号 (例: (2025)) は許容
-            if RE_ABBREV_ONLY.match(inner) or re.fullmatch(r"\d{4}[a-z]?", inner):
+            if not inner or RE_ABBREV_ONLY.match(inner) or re.fullmatch(r"\d{4}[a-z]?", inner):
                 continue
             results.append(
                 LintFinding(
@@ -166,10 +240,21 @@ class JapaneseAcademicLinter:
                 )
 
         # 2. SudachiPy Mode C / Mode A 差分による未登録圧縮複合語の検出
-        tokens_c = list(self.tokenizer.tokenize(line, SplitMode.C))
-        for compound_tokens in self._group_noun_compounds(tokens_c):
+        #    \x00（マスク済み非文章要素）で区切った日本語セグメント単位で解析し、
+        #    数式やコマンドを挟んだ前後の語が1つの複合語へ結合されるのを防ぐ
+        compounds = [
+            group
+            for segment in line.split("\x00")
+            if segment.strip()
+            for group in self._group_noun_compounds(self.tokenizer.tokenize(segment, SplitMode.C))
+        ]
+        for compound_tokens in compounds:
             surface = "".join(t.surface() for t in compound_tokens)
             if surface in self.allowlist or surface in seen_spans:
+                continue
+
+            # 英数字のみの略語・識別子（RBAC, SSOT, yaml 等）は IME 造語の対象外
+            if RE_ASCII_TOKEN.match(surface):
                 continue
 
             # 単一トークンかつ辞書登録済み（非OOV）なら一般語彙として通過
@@ -212,15 +297,20 @@ class JapaneseAcademicLinter:
 
         return results
 
-    def _check_surface_readability(self, line_no: int, line: str) -> list[LintFinding]:
+    def _check_surface_readability(
+        self,
+        line_no: int,
+        raw_line: str,
+        masked_line: str,
+    ) -> list[LintFinding]:
         results: list[LintFinding] = []
-        stripped = line.strip()
+        stripped = raw_line.strip()
 
-        # 見出し行・Markdown 表行は長文・装飾判定から除外
-        is_heading_or_table = stripped.startswith("#") or stripped.startswith("|")
+        # 見出し行・Markdown 表行・LaTeX 節見出しは長文・コロン判定から除外
+        is_heading_or_table = stripped.startswith(("#", "|", "\\section", "\\subsection"))
 
         # 1. 「の」の3連続（句読点なし）
-        for m in RE_CONSECUTIVE_NO.finditer(line):
+        for m in RE_CONSECUTIVE_NO.finditer(masked_line):
             results.append(
                 LintFinding(
                     rule_id="T3_SURFACE_READABILITY",
@@ -247,7 +337,7 @@ class JapaneseAcademicLinter:
             )
 
         # 3. AI 定型の太字コロン箇条書き
-        m_bullet = RE_AI_BOLD_BULLET.match(line)
+        m_bullet = RE_AI_BOLD_BULLET.match(raw_line)
         if m_bullet:
             results.append(
                 LintFinding(
@@ -260,10 +350,10 @@ class JapaneseAcademicLinter:
                 )
             )
 
-        # 4. 1文の文字数超過（URL・インラインコード・数式を除外して計測）
+        # 4. 1文の文字数超過（マスク済みの非文章要素と、本文マクロの閉じ波括弧を除いて計測）
         if not is_heading_or_table:
-            cleaned = RE_INLINE_NOISE.sub("", stripped)
-            for sent in cleaned.split("。"):
+            prose_only = masked_line.replace("\x00", "").replace("}", "")
+            for sent in prose_only.split("。"):
                 sent_body = sent.strip()
                 if len(sent_body) > MAX_SENTENCE_CHARS:
                     results.append(
@@ -292,6 +382,8 @@ class JapaneseAcademicLinter:
             is_compound_part = (
                 (pos0 == "名詞" and pos1 in {"普通名詞", "普通名詞-一般", "普通名詞-サ変可能", "普通名詞-形状詞可能"})
                 or pos0 in {"接頭辞", "接尾辞"}
+                # 「単一」等は形状詞として解析されるため、圧縮核の接頭辞に限り複合語へ含める
+                or (pos0 == "形状詞" and tok.surface() in COMPRESS_PREFIXES)
             )
             # 数詞や記号が混ざる場合は区切る
             if is_compound_part and pos1 != "数詞":

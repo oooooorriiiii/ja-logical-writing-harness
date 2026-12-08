@@ -16,7 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from engine.linter import JapaneseAcademicLinter, LintFinding
+from engine.linter import RE_BLOCK_ENV_END, RE_BLOCK_ENV_START, JapaneseAcademicLinter, LintFinding
 from engine.patch_gate import DeterministicPatchGate, GateDecision, PatchProposal
 
 
@@ -284,7 +284,7 @@ class WritingHarnessOrchestrator:
 
     @staticmethod
     def _slice_paragraphs(text: str, max_chars: int) -> list[TextSlice]:
-        """コードフェンスを分断せず、段落境界を保ったまま文字数上限でスライスする。"""
+        """コードフェンス・数式ブロック・LaTeX 数式環境を分断せず、段落境界を保ったまま文字数上限でスライスする。"""
         lines = text.splitlines()
         if not lines:
             return []
@@ -293,12 +293,24 @@ class WritingHarnessOrchestrator:
         cur_start = 1
         cur_lines: list[str] = []
         in_fence = False
+        in_math = False
+        in_env = False
 
         for line_no, line in enumerate(lines, start=1):
-            if line.strip().startswith("```"):
+            s = line.strip()
+            if s.startswith("```"):
                 in_fence = not in_fence
+            elif in_fence:
+                pass
+            elif s == "$$":
+                in_math = not in_math
+            elif RE_BLOCK_ENV_START.match(s):
+                in_env = RE_BLOCK_ENV_END.search(s) is None
+            elif in_env and RE_BLOCK_ENV_END.search(s):
+                in_env = False
+
             cur_lines.append(line)
-            if not in_fence and line.strip() == "":
+            if not (in_fence or in_math or in_env) and s == "":
                 blocks.append((cur_start, cur_lines))
                 cur_start = line_no + 1
                 cur_lines = []

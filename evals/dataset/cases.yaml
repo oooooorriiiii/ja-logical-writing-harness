@@ -54,6 +54,34 @@ linter_cases:
     expected_rules: []
     expected_spans: []
 
+  # --- 表層可読性（T3_SURFACE_READABILITY）悪文ケース ---
+  - id: "LINT_BAD_06_SURFACE_READABILITY"
+    category: "defect_detection"
+    text: |
+      - **評価結果**: 提案手法のモデルの学習の精度の向上について以下を示します:
+      本実験では複数のデータセットを用いた長期的な評価を実施した結果として従来の手法を上回る極めて高い汎用性と再現性が確認されたものの計算コストの増大という新たな課題が浮上したため今後は軽量化に向けたさらなる検討が必要となるが具体的な方針は別稿で論じる。
+    expected_rules: ["T3_SURFACE_READABILITY"]
+    expected_spans:
+      - "- **評価結果**:"
+      - "提案手法のモデルの学習の精度の"
+      - "示します:"
+      - "本実験では複数のデータセットを用いた長期的な評価を実施した結…"
+
+  # --- LaTeX / Pandoc / Marp フロントマター誤検知防止テスト ---
+  - id: "LINT_GOOD_04_LATEX_AND_PANDOC_SYNTAX"
+    category: "false_positive_control"
+    text: |
+      ---
+      marp: true
+      theme: default
+      ---
+      計算量は $O(n \log n)$ であり、階乗項 $n!$ を含む場合でも図~\ref{fig:latency}に処理時間（RBAC）を示す [@smith2025; @jones2026]。
+      $$
+      L(\theta) = \sum_{i=1}^{N} (y_i - \hat{y}_i)^2
+      $$
+    expected_rules: []
+    expected_spans: []
+
 # =====================================================================
 # Part 2: 決定論的パッチゲート（DeterministicPatchGate）の検証テスト
 # =====================================================================

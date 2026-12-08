@@ -35,7 +35,13 @@ class GateDecision:
 # 数値リテラル（整数・小数・パーセント・倍率）抽出
 RE_NUMBERS = re.compile(r"(?<![A-Za-z0-9_])(\d+(?:\.\d+)?)(?:\s*(?:%|％|倍|ms|s|秒|分|時間|件|回|ドル|円|GB|MB))?")
 # 引用キー・技術識別子抽出（\cite{...}, [@key], [1], 英字キャメル/スネークケース識別子）
-RE_CITATIONS = re.compile(r"(?:\\cite[a-z]*\{[^}]+\}|\[@[A-Za-z0-9_:-]+\]|\[[0-9,\s-]+\])")
+RE_CITATIONS = re.compile(
+    r"(?:\\cite[a-z]*\*?(?:\[[^\]]*\])*\{[^}]+\}|\[@[A-Za-z0-9_.,;:\s-]+\]|\[[0-9,\s-]+\])"
+)
+# LaTeX の相互参照・ラベルと Pandoc-crossref 参照（@fig:x 等）
+RE_CROSS_REFS = re.compile(
+    r"\\(?:label|ref|eqref|autoref|cref|Cref|pageref)\{[^}]+\}|@(?:fig|tbl|eq|sec):[A-Za-z0-9_:-]+"
+)
 RE_TECH_IDENTIFIERS = re.compile(r"\b[A-Z][A-Za-z0-9_-]{2,}\b")
 # プレースホルダー形式（T1_DATA_FOUR_ELEMENTS 準拠）
 RE_PLACEHOLDER = re.compile(r"\[要補記:\s*[^\]]+\]")
@@ -47,9 +53,10 @@ HEDGING_MARKERS = (
     "可能性がある",
     "示唆される",
     "傾向がある",
-    "約",
     "おおむね",
 )
+# 「約」は「制約」「契約」等への部分一致を避けるため、数値の直前に限って推量マーカーとみなす
+RE_APPROX_HEDGE = re.compile(r"約\s*\d")
 # 断定への書き換え検知用（原文に推量マーカーがあるのにパッチでこれらに置換された場合）
 ASSERTIVE_ENDINGS = (
     "が原因である。",
@@ -236,6 +243,16 @@ class DeterministicPatchGate:
                 )
             )
 
+        orig_refs = RE_CROSS_REFS.findall(original)
+        prop_refs = RE_CROSS_REFS.findall(proposed)
+        if orig_refs != prop_refs:
+            violations.append(
+                GateViolation(
+                    code="LATEX_REF_ALTERED",
+                    message=f"相互参照またはラベルが改変されました ({orig_refs} -> {prop_refs})。",
+                )
+            )
+
         for term in self.allowlist:
             if term in original and term not in proposed:
                 violations.append(
@@ -261,8 +278,11 @@ class DeterministicPatchGate:
     @staticmethod
     def _check_modality_preservation(original: str, proposed: str) -> list[GateViolation]:
         violations: list[GateViolation] = []
-        had_hedge = any(marker in original for marker in HEDGING_MARKERS)
-        still_has_hedge = any(marker in proposed for marker in HEDGING_MARKERS)
+        def has_hedge(text: str) -> bool:
+            return any(marker in text for marker in HEDGING_MARKERS) or RE_APPROX_HEDGE.search(text) is not None
+
+        had_hedge = has_hedge(original)
+        still_has_hedge = has_hedge(proposed)
         became_assertive = any(proposed.strip().endswith(end) for end in ASSERTIVE_ENDINGS)
 
         if had_hedge and not still_has_hedge and became_assertive:
