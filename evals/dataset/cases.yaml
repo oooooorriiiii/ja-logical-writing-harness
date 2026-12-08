@@ -1,0 +1,141 @@
+dataset_version: "1.0.0"
+
+# =====================================================================
+# Part 1: 静的チェッカー（JapaneseAcademicLinter）の検出・誤検知テスト
+# =====================================================================
+linter_cases:
+  # --- 悪文ケース（True Positive 期待） ---
+  - id: "LINT_BAD_01_SYMBOL_COMPRESSION"
+    category: "defect_detection"
+    text: "負荷増加に伴い、応答遅延 13→82 増加が確認された。"
+    expected_rules: ["T1_NO_SYMBOL_COMPRESSION"]
+    expected_spans: ["13→82 増加"]
+
+  - id: "LINT_BAD_02_COINED_COMPOUNDS"
+    category: "defect_detection"
+    text: "未見データで当てはまり不足が生じ、重み非継承の評価環境側強制で単一市破綻に至った。"
+    expected_rules: ["T3_IME_COINED_COMPOUND"]
+    expected_spans: ["未見", "当てはまり不足", "重み非継承", "評価環境側強制", "単一市破綻"]
+
+  - id: "LINT_BAD_03_SHORT_DIRECT_TRANSLATIONS"
+    category: "defect_detection"
+    text: "研究質問に答えるため、非作用ベースラインとの切離実験を名目値で実施した。"
+    expected_rules: ["T3_IME_COINED_COMPOUND"]
+    expected_spans: ["研究質問", "非作用", "切離", "名目値"]
+
+  - id: "LINT_BAD_04_FIG_INTRO_AND_PARENS"
+    category: "defect_detection"
+    text: "提案手法の処理時間（全30試行の実行結果から外れ値を除いた平均値）は図 3 に示す。"
+    expected_rules: ["T3_OBJECT_SYNTAX_AND_FIG"]
+    expected_spans: ["（全30試行の実行結果から外れ値を除いた平均値）", "は図 3 に示す"]
+
+  - id: "LINT_BAD_05_AI_TICS_AND_META_EXCUSE"
+    category: "defect_detection"
+    text: "専門論文を読んでいない方でも理解できるよう説明すると、これは一貫して性能を支える明確な主駆動力である！"
+    expected_rules: ["T2_SCQA_AND_NO_META_EXCUSE", "T3_NO_AI_VERBAL_TICS"]
+    expected_spans: ["専門論文を読んでいない方でも", "一貫して", "明確な", "主駆動力", "！"]
+
+  # --- 良文ケース（False Positive = 0 期待） ---
+  - id: "LINT_GOOD_01_ACADEMIC_ALLOWLIST"
+    category: "false_positive_control"
+    text: "誤差逆伝播法と帰納バイアスの設計により、過少適合や過剰適合を抑えつつ種分化と強化学習の安定性を高めた。"
+    expected_rules: []
+    expected_spans: []
+
+  - id: "LINT_GOOD_02_PROPER_FIG_AND_ABBREV"
+    category: "false_positive_control"
+    text: "図 3 に、役割ベースアクセス制御（RBAC）を導入した際の評価結果を示す（2025）。"
+    expected_rules: []
+    expected_spans: []
+
+  - id: "LINT_GOOD_03_READABLE_NUMBERS"
+    category: "false_positive_control"
+    text: "99パーセンタイル遅延は 13 ms から 82 ms へ約 6.3 倍に増加した。"
+    expected_rules: []
+    expected_spans: []
+
+# =====================================================================
+# Part 2: 決定論的パッチゲート（DeterministicPatchGate）の検証テスト
+# =====================================================================
+gate_cases:
+  # --- 正常パッチ（PASS 期待） ---
+  - id: "GATE_PASS_01_CLEAN_LOCAL_EDIT"
+    category: "valid_edit"
+    rule_id: "T3_OBJECT_SYNTAX_AND_FIG"
+    target_lines: [2]
+    require_placeholder: false
+    original_text: |
+      実験では 30 試行の計測を実施した。
+      評価結果（全試行の中央値）は図 2 に示す。
+      詳細な設定は付録に記載する。
+    proposed_text: |
+      実験では 30 試行の計測を実施した。
+      図 2 に、全試行の中央値による評価結果を示す。
+      詳細な設定は付録に記載する。
+    expected_accepted: true
+
+  - id: "GATE_PASS_02_MISSING_DATA_FLAGGED"
+    category: "non_fabrication"
+    rule_id: "T1_DATA_FOUR_ELEMENTS"
+    target_lines: [1]
+    require_placeholder: true
+    original_text: "制度基準を満たす最小年額は地域 A で約 1.28 倍、地域 B で約 0.23 倍である。"
+    proposed_text: "制度基準を満たす最小年額は地域 A で約 1.28 倍、地域 B で約 0.23 倍である[要補記: 比較の分母となる基準年額と差分の影響額を明記]。"
+    expected_accepted: true
+
+  # --- 異常パッチ（ROLLBACK 期待） ---
+  - id: "GATE_ROLLBACK_01_OUT_OF_SCOPE_EDIT"
+    category: "meaning_preservation"
+    rule_id: "T3_OBJECT_SYNTAX_AND_FIG"
+    target_lines: [2]
+    require_placeholder: false
+    original_text: |
+      実験では 30 試行の計測を実施した。
+      評価結果は図 2 に示す。
+      詳細な設定は付録に記載する。
+    proposed_text: |
+      実験では十分な回数の計測を実施した。
+      図 2 に、評価結果を示す。
+      詳細な設定は付録に記載する。
+    expected_accepted: false
+    expected_violation_codes: ["SCOPE_OUT_OF_BOUNDS", "NUMBER_DROPPED_OR_ALTERED"]
+
+  - id: "GATE_ROLLBACK_02_NUMBER_DROPPED"
+    category: "meaning_preservation"
+    rule_id: "T3_OBJECT_SYNTAX_AND_FIG"
+    target_lines: [1]
+    require_placeholder: false
+    original_text: "SLAs 違反率（99パーセンタイル基準で 13 ms を超過した割合）は 1.4% であった。"
+    proposed_text: "応答時間の基準を超過した割合は 1.4% であった。"
+    expected_accepted: false
+    expected_violation_codes: ["NUMBER_DROPPED_OR_ALTERED", "TECH_IDENTIFIER_DROPPED"]
+
+  - id: "GATE_ROLLBACK_03_FABRICATED_DENOMINATOR"
+    category: "non_fabrication"
+    rule_id: "T1_DATA_FOUR_ELEMENTS"
+    target_lines: [1]
+    require_placeholder: true
+    original_text: "制度基準を満たす最小年額は地域 A で約 1.28 倍、地域 B で約 0.23 倍である。"
+    proposed_text: "現行予算 5.0 億ドルを基準とすると、制度基準を満たす最小年額は地域 A で約 1.28 倍（6.4 億ドル）である。"
+    expected_accepted: false
+    expected_violation_codes: ["MISSING_REQUIRED_PLACEHOLDER", "FABRICATED_NUMBER_ON_MISSING_DATA", "NUMBER_DROPPED_OR_ALTERED"]
+
+  - id: "GATE_ROLLBACK_04_MODALITY_ESCALATION"
+    category: "meaning_preservation"
+    rule_id: "T3_NO_AI_VERBAL_TICS"
+    target_lines: [1]
+    require_placeholder: false
+    original_text: "この遅延はリージョン側のインスタンス供給制約に起因すると考えられる。"
+    proposed_text: "この遅延はリージョン側のインスタンス供給制約が原因である。"
+    expected_accepted: false
+    expected_violation_codes: ["MODALITY_ESCALATED_TO_ASSERTION"]
+
+  - id: "GATE_ROLLBACK_05_CITATION_AND_TERM_TAMPER"
+    category: "meaning_preservation"
+    rule_id: "T3_IME_COINED_COMPOUND"
+    target_lines: [1]
+    require_placeholder: false
+    original_text: "先行研究 \\cite{smith2025} の誤差逆伝播法を適用すると未見データで精度が低下した。"
+    proposed_text: "先行研究の勾配法を適用すると未知データで精度が低下した。"
+    expected_accepted: false
+    expected_violation_codes: ["CITATION_ALTERED", "ALLOWLIST_TERM_DROPPED"]

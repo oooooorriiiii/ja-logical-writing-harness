@@ -27,7 +27,7 @@ COMPRESS_SUFFIXES = frozenset({"側", "強制", "破綻", "較正", "上限", "�
 # 決定論的正規表現ルール
 RE_KANJI_ONLY = re.compile(r"^[一-龥々]+$")
 RE_SYMBOL_COMPRESSION = re.compile(
-    r"(?:[\d.,]+\s*[→⇒➔->]+\s*[\d.,]+(?:\s*(?:増加|減少|改善|悪化|上昇|低下))?)"
+    r"(?:[\d.,]+\s*(?:[→⇒➔]|->|=>)+\s*[\d.,]+(?:\s*(?:増加|減少|改善|悪化|上昇|低下))?)"
 )
 RE_BAD_FIG_INTRO = re.compile(r"は\s*(?:図|表)\s*[0-9０-９A-Za-z.-]+\s*に示す")
 RE_PARENS = re.compile(r"[（(]([^）)]{1,120})[）)]")
@@ -38,7 +38,11 @@ RE_AI_TICS = re.compile(
 RE_META_EXCUSE = re.compile(
     r"(?:専門論文を読んでいない方でも|なぜ[^。]{1,25}を選んだのかというと|わかりやすく言うと)"
 )
-
+RE_CONSECUTIVE_NO = re.compile(r"(?:[^。、\n\s（）()の]{1,20}の){3,}")
+RE_PREDICATE_COLON = re.compile(r"(?:する|した|なる|ある|ます|示す|述べる|挙げる|確認する)\s*[:：]\s*$")
+RE_AI_BOLD_BULLET = re.compile(r"^\s*[-*]\s+\*\*[^*]{1,40}\*\*\s*[:：]")
+RE_INLINE_NOISE = re.compile(r"https?://\S+|`[^`]+`|\$[^$]+\$")
+MAX_SENTENCE_CHARS = 120
 
 class JapaneseAcademicLinter:
     def __init__(self, lexicon_path: Path | None = None) -> None:
@@ -69,6 +73,7 @@ class JapaneseAcademicLinter:
             findings.extend(self._check_parentheses(line_no, raw_line))
             findings.extend(self._check_tics_and_meta(line_no, raw_line))
             findings.extend(self._check_coined_compounds(line_no, raw_line))
+            findings.extend(self._check_surface_readability(line_no, raw_line))
 
         return findings
 
@@ -204,6 +209,73 @@ class JapaneseAcademicLinter:
                         suggestion="定着済み学術用語であれば allowlist へ追加し、造語であれば自然な表現へ開いてください。",
                     )
                 )
+
+        return results
+
+    def _check_surface_readability(self, line_no: int, line: str) -> list[LintFinding]:
+        results: list[LintFinding] = []
+        stripped = line.strip()
+
+        # 見出し行・Markdown 表行は長文・装飾判定から除外
+        is_heading_or_table = stripped.startswith("#") or stripped.startswith("|")
+
+        # 1. 「の」の3連続（句読点なし）
+        for m in RE_CONSECUTIVE_NO.finditer(line):
+            results.append(
+                LintFinding(
+                    rule_id="T3_SURFACE_READABILITY",
+                    tier=3,
+                    line=line_no,
+                    span=m.group(0),
+                    reason="助詞「の」が句読点を挟まず3回以上連続しており、係り受けが不明瞭です。",
+                    suggestion="「における」「による」への言い換え、または文節の分割を検討してください。",
+                )
+            )
+
+        # 2. 述語直後の英語的コロン
+        m_colon = RE_PREDICATE_COLON.search(stripped)
+        if m_colon and not is_heading_or_table:
+            results.append(
+                LintFinding(
+                    rule_id="T3_SURFACE_READABILITY",
+                    tier=3,
+                    line=line_no,
+                    span=m_colon.group(0),
+                    reason="述語直後に英語由来のコロンが付与されています。",
+                    suggestion="句点「。」で文を完結させてください。",
+                )
+            )
+
+        # 3. AI 定型の太字コロン箇条書き
+        m_bullet = RE_AI_BOLD_BULLET.match(line)
+        if m_bullet:
+            results.append(
+                LintFinding(
+                    rule_id="T3_SURFACE_READABILITY",
+                    tier=3,
+                    line=line_no,
+                    span=m_bullet.group(0).strip(),
+                    reason="AI 生成文特有の「太字＋コロン」箇条書き装飾です。",
+                    suggestion="本文の散文、見出し構造、または装飾を抑えた箇条書きへ整理してください。",
+                )
+            )
+
+        # 4. 1文の文字数超過（URL・インラインコード・数式を除外して計測）
+        if not is_heading_or_table:
+            cleaned = RE_INLINE_NOISE.sub("", stripped)
+            for sent in cleaned.split("。"):
+                sent_body = sent.strip()
+                if len(sent_body) > MAX_SENTENCE_CHARS:
+                    results.append(
+                        LintFinding(
+                            rule_id="T3_SURFACE_READABILITY",
+                            tier=3,
+                            line=line_no,
+                            span=sent_body[:30] + "…",
+                            reason=f"1文が {len(sent_body)} 文字あり、上限（{MAX_SENTENCE_CHARS} 文字）を超えています。",
+                            suggestion="主語と述語の関係を整理し、2文へ分割してください。",
+                        )
+                    )
 
         return results
 

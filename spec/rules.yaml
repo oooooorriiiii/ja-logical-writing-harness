@@ -238,3 +238,23 @@ rules:
       bad: "これは単なる速度改善ではなく、一貫して性能を支える明確な主駆動力である！"
       good: "この変更は実行時間の短縮に加え、性能の安定化に寄与する。"
       reason: "否定対比の濫用、空虚な強調語、感嘆符を除いて客観的に記述した。"
+
+  - id: "T3_SURFACE_READABILITY"
+    tier: 3
+    category: "surface_readability"
+    profiles: ["academic", "tech-blog", "marp"]
+    detection_mode: "static"
+    shard_group: "g0_static"
+    routing: "deterministic"
+    on_violation: "edit_local"
+    positive_rule: >
+      1文はおおむね120文字以内へ収め、句読点を挟まない「〜の〜の〜の」の3連続、
+      述語直後の英語的コロン、および AI 定型の太字コロン箇条書きの乱用を避ける。
+    checkeval_questions:
+      - qid: "Q1"
+        question: "120文字を超える長文、「の」の3連続、述語直後のコロン、過剰な太字コロン箇条書きが含まれていないか？"
+        expected_answer: true
+    contrastive_examples:
+      bad: "- **評価結果**: 提案手法のモデルの学習の精度の向上について以下を示します:"
+      good: "提案手法におけるモデル学習の精度向上を以下に示す。"
+      reason: "太字コロン装飾、「の」の連続、述語直後のコロンを解消した。"

@@ -1,0 +1,12 @@
+[project]
+name = "ja-logical-writing-harness"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=2.3.0",
+    "pyyaml>=6.0.4",
+    "sudachidict-core>=20261015",
+    "sudachipy>=0.7.0",
+]
