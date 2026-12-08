@@ -1,0 +1,240 @@
+schema_version: "1.0.0"
+
+# 衝突時の絶対優先順位（上位 Tier の要件を下位 Tier のために毀損することを禁ずる）
+tier_hierarchy:
+  tier_1:
+    name: "fact_and_data_integrity"
+    description: "事実・数値・前提条件・限定条件の保全。根拠欠損時は推測で補わず要補記とする。"
+    override_lower_tiers: true
+  tier_2:
+    name: "macro_logic_and_flow"
+    description: "McKinsey ロジカルスキル（SCQA / ピラミッド / MECE / 空雨傘）と隣接2文の論理接続。"
+    override_lower_tiers: true
+  tier_3:
+    name: "micro_syntax_and_style"
+    description: "IME予測変換基準の語彙、統語、図表導入形式、AI修辞癖の排除。"
+    override_lower_tiers: false
+
+# ManyIFEval 知見に基づく実行制御（1回の LLM 呼び出しにつき 3〜4 制約に制限）
+execution_policy:
+  max_rules_per_llm_call: 4
+  paragraph_window_chars: 1200   # 長文後半の位置劣化を防ぐスライス幅
+  cross_model_verify: true       # Verify 工程での同一モデル自己検証を禁止
+
+rules:
+  # ============================================================
+  # Tier 1: 事実・数値の保全（最優先・不変条件）
+  # ============================================================
+  - id: "T1_DATA_FOUR_ELEMENTS"
+    tier: 1
+    category: "data_integrity"
+    profiles: ["academic", "tech-blog", "marp"]
+    detection_mode: "hybrid"      # 数値・表の抽出は静的、4要素充足は LLM
+    shard_group: "g1_data_fact"
+    routing: "reasoning"
+    on_violation: "flag_placeholder"  # 不足した分母や根拠を AI が創作するのを禁止
+    placeholder_format: "[要補記: {missing_field}]"
+    positive_rule: >
+      数値や比較表を提示する際は、必ず(1)提示目的となる結論、(2)倍率・差分の比較対象（分母）と単位、
+      (3)システムや予算への実務的・定量的影響、(4)推定値や実測値の妥当性根拠の4要素を本文または表注に明記する。
+    checkeval_questions:
+      - qid: "Q1"
+        question: "数値または表の直前または見出しに、そのデータで何を示したいか（結論）が1文で書かれているか？"
+        expected_answer: true
+      - qid: "Q2"
+        question: "倍率・割合・差分を示す数値について、比較の分母（何に対する値か）と単位が一意に特定できるか？"
+        expected_answer: true
+      - qid: "Q3"
+        question: "単なる数値の羅列にとどまらず、対象への影響量または推定手法の妥当性（高め・低めに出る理由等）が説明されているか？"
+        expected_answer: true
+    contrastive_examples:
+      bad: "制度水準を満たす最小年額は NY 州で約 1.28 倍、GA 州で約 0.23〜0.27 倍である。"
+      good: "現行の状態維持費（NY 州 7.1 億ドル、GA 州 0.8 億ドル）を基準とすると、制度水準の達成には NY 州で 1.28 倍（約 2.0 億ドルの追加負担）を要する一方、老朽橋比率が低い GA 州では 0.23〜0.27 倍の予算で足りる。"
+      reason: "基準となる分母・絶対額への影響・州間差の要因を明示している。"
+
+  - id: "T1_NO_SYMBOL_COMPRESSION"
+    tier: 1
+    category: "data_integrity"
+    profiles: ["academic", "tech-blog", "marp"]
+    detection_mode: "static"
+    shard_group: "g0_static"
+    routing: "deterministic"
+    on_violation: "edit_local"
+    positive_rule: >
+      数値の変化は「[指標名]が[単位付き値]から[単位付き値]へ[変化量・変化率]増加した」のように、
+      指標名・単位・助詞・述語を備えた人間可読な文で記述する。
+    checkeval_questions:
+      - qid: "Q1"
+        question: "「13→82 増加」のように指標名・単位・助詞を省いた記号圧縮表現が含まれていないか？"
+        expected_answer: true
+    contrastive_examples:
+      bad: "遅延 13→82 増加"
+      good: "99パーセンタイル遅延は 13 ms から 82 ms へ約 6.3 倍に増加した。"
+      reason: "指標名・単位・変化倍率・述語を補い、読者の脳内展開を不要にした。"
+
+  - id: "T1_FIA_AND_NO_FABRICATION"
+    tier: 1
+    category: "fact_and_modality"
+    profiles: ["academic", "tech-blog", "marp"]
+    detection_mode: "llm_checkeval"
+    shard_group: "g1_data_fact"
+    routing: "reasoning"
+    on_violation: "edit_local"
+    positive_rule: >
+      観測事実（空）、分析・解釈（雨）、結論・提案（傘）を文単位で分離し、
+      考察には根拠の強度に応じた述語を用いる。入力に存在しない事前予測や試行錯誤の経緯を補完しない。
+    checkeval_questions:
+      - qid: "Q1"
+        question: "観測事実（実測・仕様）と筆者の解釈・仮説が同一文内で混同されず、解釈に断定表現が使われていないか？"
+        expected_answer: true
+      - qid: "Q2"
+        question: "原文や入力メモに存在しない「当初は〜と予測していた」等の動機・経緯が創作されていないか？"
+        expected_answer: true
+    contrastive_examples:
+      bad: "当初はモデル展開が主要ボトルネックになると予測していたが、実測から AWS の地域容量不足が原因である。"
+      good: "実測ではノード起動待機が大半を占めた。この遅延は AWS リージョン側のインスタンス供給制約に起因すると考えられる。"
+      reason: "未確認の事前予測を削除し、事実（空）と考察（雨）を2文へ分離した。"
+
+  # ============================================================
+  # Tier 2: マクロ論理（McKinsey スキル＋文間接続）
+  # ============================================================
+  - id: "T2_SCQA_AND_NO_META_EXCUSE"
+    tier: 2
+    category: "macro_logic"
+    profiles: ["academic", "tech-blog", "marp"]
+    detection_mode: "llm_checkeval"
+    shard_group: "g2_mckinsey_macro"
+    routing: "reasoning"
+    on_violation: "edit_local"
+    positive_rule: >
+      導入は状況（S）→課題（C）→問い（Q）→答え（A）の順で構成し、
+      「専門外でも理解できるよう」「なぜ〜を選んだかというと」のような防御的・メタ的な言い訳を書かずに本論へ入る。
+    checkeval_questions:
+      - qid: "Q1"
+        question: "導入段落に読者への言い訳・追記感・メタ的な前置きが含まれていないか？"
+        expected_answer: true
+      - qid: "Q2"
+        question: "課題提起から本稿の主張（答え）までの流れが SCQA に沿って飛躍なく提示されているか？"
+        expected_answer: true
+    contrastive_examples:
+      bad: "専門論文を読んでいない方でも理解できるよう、なぜこの指標を選んだのかというと、従来の評価法には限界があるためである。"
+      good: "従来の評価指標は単一試行の最大値に依存するため、確率的アルゴリズムの再現性を捉えきれない。本稿ではこの課題を解決するため、分布全体を比較する指標を採用する。"
+      reason: "メタ弁明を除き、C→Q→A の構造で本論を直接開始した。"
+
+  - id: "T2_MECE_AND_LAYER_SEPARATION"
+    tier: 2
+    category: "macro_logic"
+    profiles: ["academic", "tech-blog", "marp"]
+    detection_mode: "llm_checkeval"
+    shard_group: "g2_mckinsey_macro"
+    routing: "reasoning"
+    on_violation: "edit_local"
+    positive_rule: >
+      並列する見出しや箇条書きは同一の抽象度（レイヤー）で揃え、項目間の内容重複を排除する。
+      スライド見出しは項目名ではなく主張が1文で伝わるアクションタイトルとする。
+    checkeval_questions:
+      - qid: "Q1"
+        question: "並列する箇条書きや節に、同じ主張の言い換え重複が含まれていないか？"
+        expected_answer: true
+      - qid: "Q2"
+        question: "仕組み・プロセスレベルの施策と、個別の運用テクニックなど異なる抽象度が同一リストに混在していないか？"
+        expected_answer: true
+    contrastive_examples:
+      bad: "- レビュー負荷を下げるためCIを導入する\n- プロンプトに丁寧な指示を書く\n- 自動検査でレビュー工数を削減する"
+      good: "【プロセス層】自動検査をCIへ組み込み、人手レビューの対象を削減する。\n【運用層】プロンプトの制約を構造化し、初稿の品質を安定させる。"
+      reason: "重複を統合し、抽象度（プロセス層／運用層）を明示的に分離した。"
+
+  - id: "T2_ADJACENT_FLOW_SCOPE_SPLIT"
+    tier: 2
+    category: "discourse_flow"
+    profiles: ["academic", "tech-blog"]
+    detection_mode: "llm_checkeval"
+    shard_group: "g2_mckinsey_macro"
+    routing: "reasoning"
+    on_violation: "edit_local"
+    positive_rule: >
+      段落内の連続する2文を演繹・帰納・対比・具体化のいずれかで明示的に接続する。
+      適用条件の過剰一般化を避け、手法が成立する技術的根拠を明記し、懸念と検証手段は2文に分けて記述する。
+    checkeval_questions:
+      - qid: "Q1"
+        question: "段落内のすべての隣接する2文が、演繹・帰納・対比・具体化のいずれかで論理的に接続しているか？"
+        expected_answer: true
+      - qid: "Q2"
+        question: "特定環境での挙動が手法一般の性質として過剰に一般化されていないか（成立条件が明示されているか）？"
+        expected_answer: true
+      - qid: "Q3"
+        question: "手法の成立根拠が省略されておらず、かつ懸念事項と検証手段が1文に無理に詰め込まれていないか？"
+        expected_answer: true
+    contrastive_examples:
+      bad: "NEAT は並列化できるが、乱数依存のばらつきが懸念されるため 30 試行の中央値で検証する。"
+      good: "NEAT を SlimeVolleyGym に適用する場合、各個体の評価は互いに独立して実行できるため並列化が可能である。一方で、進化過程は初期乱数への依存によるばらつきが懸念される。この影響を評価するため、本実験では 30 試行の中央値を用いる。"
+      reason: "スコープ限定・技術的根拠の補完・懸念と検証の2文分離をすべて満たした。"
+
+  # ============================================================
+  # Tier 3: ミクロ統語・IME 造語基準・修辞癖排除
+  # ============================================================
+  - id: "T3_IME_COINED_COMPOUND"
+    tier: 3
+    category: "lexicon_and_style"
+    profiles: ["academic", "tech-blog", "marp"]
+    detection_mode: "hybrid"      # SudachiPy 静的抽出 + LLM による自然な学術日本語への展開
+    shard_group: "g3_micro_ja"
+    routing: "standard"
+    on_violation: "edit_local"
+    positive_rule: >
+      広く定着した学術用語（過少適合、誤差逆伝播法、種分化、帰納バイアス等）を除き、
+      一般的な日本語 IME の予測変換に出ない圧縮漢語や英語直訳造語は、端正で自然な学術日本語へ開いて記述する。
+    checkeval_questions:
+      - qid: "Q1"
+        question: "定着した学術用語以外に、一般的な日本語 IME の予測変換に出ない不自然な圧縮漢語・直訳語が使われていないか？"
+        expected_answer: true
+    contrastive_examples:
+      bad: "未見データで当てはまり不足が生じ、重み非継承の評価環境側強制で単一市破綻に至った。"
+      good: "未知のデータに対して過少適合が生じ、重みを引き継がない評価環境側の強制条件によって単一都市の予算が破綻した。"
+      reason: "圧縮造語を定着済みの学術用語または自然な和語・漢語表現へ開いた。"
+
+  - id: "T3_OBJECT_SYNTAX_AND_FIG"
+    tier: 3
+    category: "syntax"
+    profiles: ["academic", "tech-blog", "marp"]
+    detection_mode: "hybrid"
+    shard_group: "g3_micro_ja"
+    routing: "standard"
+    on_violation: "edit_local"
+    positive_rule: >
+      他動詞の目的語を同一文内に明示し、自然なコロケーションと助詞を選ぶ。
+      括弧は初出の略語定義に限定し、図表の導入は「図 X に、〜を示す。」を基本形とする。
+    checkeval_questions:
+      - qid: "Q1"
+        question: "他動詞の目的語・必須項が欠落しておらず、不自然なコロケーションや助詞の重複・ねじれがないか？"
+        expected_answer: true
+      - qid: "Q2"
+        question: "初出の略語定義以外の補足情報が括弧書きで文中に挿入されていないか？"
+        expected_answer: true
+      - qid: "Q3"
+        question: "図表の導入が「〜は図 X に示す」ではなく「図 X に、〜を示す。」の形式になっているか？"
+        expected_answer: true
+    contrastive_examples:
+      bad: "評価結果（30試行の平均と標準偏差）は図 2 に示す。システムが強制する。"
+      good: "図 2 に、30 試行の平均と標準偏差の評価結果を示す。システムがこの制約を強制する。"
+      reason: "括弧の解消、図表導入の正規化、他動詞の目的語明示を行った。"
+
+  - id: "T3_NO_AI_VERBAL_TICS"
+    tier: 3
+    category: "style"
+    profiles: ["academic", "tech-blog", "marp"]
+    detection_mode: "hybrid"
+    shard_group: "g3_micro_ja"
+    routing: "standard"
+    on_violation: "edit_local"
+    positive_rule: >
+      「〜ではなく、〜」「一方、」「第一に…第四に」の機械的反復や、
+      「厳密」「明確な」「主駆動力」「誠実に」「一貫して」といった空虚な強調語、感嘆符、口語調、擬人化を避け、客観的な学術文体で記述する。
+    checkeval_questions:
+      - qid: "Q1"
+        question: "AI 特有の反復構文・空虚な強調語・擬人化表現・感嘆符が含まれていないか？"
+        expected_answer: true
+    contrastive_examples:
+      bad: "これは単なる速度改善ではなく、一貫して性能を支える明確な主駆動力である！"
+      good: "この変更は実行時間の短縮に加え、性能の安定化に寄与する。"
+      reason: "否定対比の濫用、空虚な強調語、感嘆符を除いて客観的に記述した。"
